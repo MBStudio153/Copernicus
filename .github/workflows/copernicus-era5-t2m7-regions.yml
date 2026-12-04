@@ -1,1 +1,54 @@
+name: copernicus-era5-t2m7-regions
+'on': workflow_dispatch
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+        - tag: era5_t2m_1940
+          y0: '1940'
+          y1: '1949'
+        - tag: era5_t2m_1950
+          y0: '1950'
+          y1: '1959'
+        - tag: era5_t2m_1960
+          y0: '1960'
+          y1: '1969'
+        - tag: era5_t2m_1970
+          y0: '1970'
+          y1: '1979'
+        - tag: era5_t2m_1980
+          y0: '1980'
+          y1: '1989'
+        - tag: era5_t2m_1990
+          y0: '1990'
+          y1: '1999'
+        - tag: era5_t2m_2000
+          y0: '2000'
+          y1: '2009'
+        - tag: era5_t2m_2010
+          y0: '2010'
+          y1: '2019'
+        - tag: era5_t2m_2020
+          y0: '2020'
+          y1: '2026'
+    steps:
+    - name: Install client
+      run: pip install "cdsapi>=0.7.7" xarray netCDF4 numpy
+    - name: 'ERA5 monthly mean 2 m temperature: global, NH, SH, US box, global without US box'
+      env:
+        CDSAPI_KEY: ${{ secrets.COPERNICUS_1_API_KEY }}
+        Y0: ${{ matrix.y0 }}
+        Y1: ${{ matrix.y1 }}
+      run: "pip install -q --upgrade pip >/dev/null 2>&1 || true\ncat > q.py <<'PY'\nimport numpy as np\ndef regions(T, lat, lon):\n    \"\"\"T: 2-D array (lat, lon) in C; lat, lon 1-D arrays. Area-weighted (cos lat) means.\"\"\"\n    lat=np.asarray(lat,float); lon=np.asarray(lon,float)%360\n    W=np.cos(np.deg2rad(lat))[:,None]*np.ones((1,len(lon)))\n    def m(mask):\n        w=W*mask; return float((T*w).sum()), float(w.sum())\n    allm=np.ones(T.shape,bool)\n    nh=(lat>=0)[:,None]*np.ones((1,len(lon)),bool)\n    sh=(lat<=0)[:,None]*np.ones((1,len(lon)),bool)\n    us=((lat<=50)&(lat>=24))[:,None]*((lon>=235)&(lon<=294))[None,:]\n    gs,gw=m(allm); ns,nw=m(nh); ss,sw=m(sh); us_s,us_w=m(us)\n    return dict(global_c=round(gs/gw,3),nh_c=round(ns/nw,3),sh_c=round(ss/sw,3),conus_c=round(us_s/us_w,3),global_ex_conus_c=round((gs-us_s)/(gw-us_w),3))\n\nimport os, glob, zipfile, json, sys\nimport xarray as xr, cdsapi\ny0=int(os.environ[\"Y0\"]); y1=int(os.environ[\"Y1\"])\nyears=[str(y) for y in range(y0,y1+1)]\nc=cdsapi.Client(url=\"https://cds.climate.copernicus.eu/api\", key=os.environ[\"CDSAPI_KEY\"], timeout=600, retry_max=20, sleep_max=300)\nreq={\"product_type\":[\"monthly_averaged_reanalysis\"],\"variable\":[\"2m_temperature\"],\"year\":years,\"month\":[\"%02d\"%m for m in range(1,13)],\"time\":[\"00:00\"],\"data_format\":\"netcdf\",\"download_format\":\"unarchived\"}\nos.makedirs(\"out\",exist_ok=True)\nlog=open(\"out/log.txt\",\"w\")\nlog.write(\"key length %d\\n\"%len(os.environ[\"CDSAPI_KEY\"])); log.flush()\ntry:\n    c.retrieve(\"reanalysis-era5-single-levels-monthly-means\",req,\"era5.nc\")\nexcept Exception:\n    import traceback; log.write(traceback.format_exc()); log.close(); print(traceback.format_exc()); sys.exit(1)\nf=\"era5.nc\"\nif open(f,\"rb\").read(2)==b\"PK\":\n    zipfile.ZipFile(f).extractall(\"x\"); fs=sorted(glob.glob(\"x/*.nc\")); log.write(\"zip with %s\\n\"%fs)\nelse: fs=[f]\nds=xr.open_mfdataset(fs,combine=\"by_coords\") if len(fs)>1 else xr.open_dataset(fs[0])\nv=[k for k in ds.data_vars if k in (\"t2m\",\"2t\")][0]\ntname=\"valid_time\" if \"valid_time\" in ds.coords else \"time\"\nda=ds[v]\nif \"expver\" in da.dims: da=da.sel(expver=1).combine_first(da.sel(expver=5))\nlat=ds[\"latitude\"].values; lon=ds[\"longitude\"].values\nrows=[]\nfor i,t in enumerate(da[tname].values):\n    x=da.isel({tname:i}).transpose(\"latitude\",\"longitude\").values-273.15\n    r=regions(x,lat,lon); r[\"month\"]=str(t)[:7]; rows.append(r)\njson.dump(rows,open(\"out/era5_t2m_%d_%d.json\"%(y0,y1),\"w\"))\nlog.write(\"ok %d months\\n\"%len(rows)); log.close()\nPY\npython3 q.py"
+    - name: Upload
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.tag }}
+        path: out/
 
