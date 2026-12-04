@@ -1,1 +1,54 @@
+name: copernicus-era5-t2m5
+'on': workflow_dispatch
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+        - tag: era5_t2m_1940
+          y0: '1940'
+          y1: '1949'
+        - tag: era5_t2m_1950
+          y0: '1950'
+          y1: '1959'
+        - tag: era5_t2m_1960
+          y0: '1960'
+          y1: '1969'
+        - tag: era5_t2m_1970
+          y0: '1970'
+          y1: '1979'
+        - tag: era5_t2m_1980
+          y0: '1980'
+          y1: '1989'
+        - tag: era5_t2m_1990
+          y0: '1990'
+          y1: '1999'
+        - tag: era5_t2m_2000
+          y0: '2000'
+          y1: '2009'
+        - tag: era5_t2m_2010
+          y0: '2010'
+          y1: '2019'
+        - tag: era5_t2m_2020
+          y0: '2020'
+          y1: '2026'
+    steps:
+    - name: Install client
+      run: pip install "cdsapi>=0.7.7" xarray netCDF4 numpy
+    - name: ERA5 monthly mean 2 m temperature, area-weighted global, northern hemisphere and CONUS means
+      env:
+        CDSAPI_KEY: ${{ secrets.COPERNICUS_1_API_KEY }}
+        Y0: ${{ matrix.y0 }}
+        Y1: ${{ matrix.y1 }}
+      run: "cat > q.py <<'PY'\nimport os, glob, zipfile, json, sys, time\nimport numpy as np, xarray as xr, cdsapi\ny0=int(os.environ[\"Y0\"]); y1=int(os.environ[\"Y1\"])\nyears=[str(y) for y in range(y0,y1+1)]\nc=cdsapi.Client(url=\"https://cds.climate.copernicus.eu/api\", key=os.environ[\"CDSAPI_KEY\"], timeout=600, retry_max=20, sleep_max=300)\nreq={\"product_type\":[\"monthly_averaged_reanalysis\"],\"variable\":[\"2m_temperature\"],\"year\":years,\"month\":[\"%02d\"%m for m in range(1,13)],\"time\":[\"00:00\"],\"data_format\":\"netcdf\",\"download_format\":\"unarchived\"}\nos.makedirs(\"out\",exist_ok=True)\nlog=open(\"out/log.txt\",\"w\")\nlog.write(\"key length %d\\n\"%len(os.environ[\"CDSAPI_KEY\"])); log.flush()\ntry:\n    c.retrieve(\"reanalysis-era5-single-levels-monthly-means\",req,\"era5.nc\")\nexcept Exception as e:\n    import traceback; log.write(traceback.format_exc()); log.close(); print(traceback.format_exc()); sys.exit(1)\nf=\"era5.nc\"\nif open(f,\"rb\").read(2)==b\"PK\":\n    zipfile.ZipFile(f).extractall(\"x\"); fs=sorted(glob.glob(\"x/*.nc\")); log.write(\"zip with %s\\n\"%fs)\nelse: fs=[f]\nds=xr.open_mfdataset(fs,combine=\"by_coords\") if len(fs)>1 else xr.open_dataset(fs[0])\nv=[k for k in ds.data_vars if k in (\"t2m\",\"2t\")][0]\ntname=\"valid_time\" if \"valid_time\" in ds.coords else \"time\"\nda=ds[v]\nif \"expver\" in da.dims: da=da.sel(expver=1).combine_first(da.sel(expver=5))\nlat=ds[\"latitude\"]; lon=ds[\"longitude\"]\nw=np.cos(np.deg2rad(lat))\ndef wmean(x):\n    ww=w.broadcast_like(x)\n    return float((x*ww).sum((\"latitude\",\"longitude\"))/ww.sum((\"latitude\",\"longitude\")))\nrows=[]\nfor i,t in enumerate(da[tname].values):\n    x=da.isel({tname:i})-273.15\n    g=wmean(x)\n    nh=wmean(x.sel(latitude=slice(90,0)) if float(lat[0])>float(lat[-1]) else x.sel(latitude=slice(0,90)))\n    lo=(lon<0)*360+lon\n    us=x.assign_coords(longitude=lo).sel(longitude=slice(235,294))\n    us=us.sel(latitude=slice(50,24)) if float(lat[0])>float(lat[-1]) else us.sel(latitude=slice(24,50))\n    ww=np.cos(np.deg2rad(us[\"latitude\"])); u=float((us*ww).sum((\"latitude\",\"longitude\"))/(ww.broadcast_like(us)).sum((\"latitude\",\"longitude\")))\n    rows.append({\"month\":str(t)[:7],\"global_c\":round(g,3),\"nh_c\":round(nh,3),\"conus_c\":round(u,3)})\njson.dump(rows,open(\"out/era5_t2m_%d_%d.json\"%(y0,y1),\"w\"))\nlog.write(\"ok %d months\\n\"%len(rows)); log.close()\nPY\npython3 q.py"
+    - name: Upload
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.tag }}
+        path: out/
 
